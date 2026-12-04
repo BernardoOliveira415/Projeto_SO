@@ -245,6 +245,11 @@ static int ciclo_principal(void)
      *      if (FD_ISSET(fd_alertas, &rfds)) tratar_alerta();
      *  }
      *
+     *                         isto é apenas para testar ja que o ciclo principal nao esta feito e o programa acaba e nao da para fazer os testes
+     *                         while (!terminar)
+                                 pause();
+                                return 0;
+     *
      * Nota: os dois ifs são independentes (NÃO else if), porque os dois pipes
      * podem estar prontos ao mesmo tempo.
      *
@@ -252,6 +257,7 @@ static int ciclo_principal(void)
      * deixaria o outro "à espera" -> é exatamente o que o enunciado quer evitar.
      */
     return 0;
+
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,6 +309,8 @@ int main(void)
     }
 
     printf("[GESTOR] A monitorizar. Ctrl+C para terminar.\n");
+
+
 
     int rc = ciclo_principal();
 
