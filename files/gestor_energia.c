@@ -223,7 +223,7 @@ static void tratar_dados(void)
 
     if (potencia_kw > 0 ) {
         energia_total_kwh += potencia_kw * (INTERVALO_ENVIO_S / 60.0) * FATOR_H_SIM_POR_MIN_REAL;
-        fprintf(stdout,"Energia total fornecida: %lf kWh | Potencia a ser fornecida: %d kw  \n",energia_total_kwh,potencia_kw);
+        fprintf(stdout,"Energia total fornecida: %.1f kWh | Potencia a ser fornecida: %d kw  \n",energia_total_kwh,potencia_kw);
 
     }
 }
