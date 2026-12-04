@@ -22,6 +22,7 @@
 #include "common.h"
 
 #include <errno.h>
+#include <semaphore.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -262,6 +263,29 @@ static int instalar_sinais(void)
      *  - Ctrl+C no terminal envia SIGINT ao pai E a todos os filhos (mesmo
      *    grupo de processos) -> todos põem terminar = 1 e saem do ciclo.
      */
+
+
+    struct sigaction sa = {0};
+    sa.sa_handler = tratar_sinal;
+    sigemptyset(&sa.sa_mask);
+
+
+
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        perror("ERRO signal SIGPIPE");
+        return -1;
+    }
+
+    if (sigaction(SIGINT, &sa, NULL) == -1) {
+        perror("ERRO sigaction SIGINT");
+        return -1;
+    }
+
+    if (sigaction(SIGTERM, &sa, NULL) == -1) {
+        perror("ERRO sigaction SIGTERM");
+        return -1;
+    }
+
     return 0;
 }
 
@@ -276,8 +300,36 @@ static int validar_argumento(int argc, char *argv[], int *n)
      * (atoi não deteta erros, por isso o enunciado "Valida o argumento N"
      *  pede strtol.)
      */
-    (void)argc; (void)argv;
+
     *n = 0;
+
+    if (argc != 2) {
+        fprintf(stderr, "Uso: %s <n>\n", argv[0]);
+        return -1;
+    }
+
+    char *fim;
+    errno = 0;
+
+    long int valor = strtol(argv[1], &fim, 10);
+
+    if (*fim != '\0') {
+        fprintf(stderr, "Erro: caracteres inválidos no argumento.\n");
+        return -1;
+    }
+
+    if (errno == ERANGE ) {
+        fprintf(stderr, "Erro: número demasiado grande ou pequeno.\n");
+        return -1;
+    }
+
+    if (valor < 1 || valor > MAX_POSTOS) {
+        fprintf(stderr, "Erro: valor fora dos limites permitidos.\n");
+        return -1;
+    }
+
+    *n = (int) valor;
+
     return 0;
 }
 
@@ -296,8 +348,27 @@ static MemoriaPartilhada *criar_memoria_partilhada(int n)
      *  - para cada posto: pid = 0, estado = ATIVO
      *  - devolver o ponteiro, ou NULL com perror em caso de erro
      */
-    (void)n;
-    return NULL;
+
+    MemoriaPartilhada *mem = mmap(NULL, sizeof(MemoriaPartilhada), PROT_READ | PROT_WRITE , MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+    if (mem == MAP_FAILED) {
+        perror("Erro mmap");
+        return NULL;
+    }
+
+    if (sem_init(&mem->mutex, 1, 1) == -1) {
+        perror("Erro sim_init");
+        munmap(mem, sizeof(MemoriaPartilhada));
+        return NULL;
+    }
+
+    mem->n_postos = n;
+    for (int i = 0; i < MAX_POSTOS; i++) {
+        mem->postos[i].pid = 0;
+        mem->postos[i].estado = ATIVO;
+    }
+
+    return mem;
 }
 
 static void destruir_memoria_partilhada(MemoriaPartilhada *mem)
@@ -308,7 +379,10 @@ static void destruir_memoria_partilhada(MemoriaPartilhada *mem)
      *  - munmap(mem, sizeof *mem);
      *  - (se usaste shm_open: shm_unlink(nome))
      */
-    (void)mem;
+    sem_destroy(&mem->mutex);
+    munmap(mem, sizeof *mem);
+
+
 }
 
 static int abrir_pipes_escrita(int *fd_dados, int *fd_alertas)
@@ -352,7 +426,24 @@ static int criar_postos(int n, MemoriaPartilhada *mem, int fd_dados, int fd_aler
      *  }
      *  return 0;
      */
-    (void)n; (void)mem; (void)fd_dados; (void)fd_alertas;
+        for (int i = 0; i < n; i++) {
+            pid_t pid = fork();
+            if (pid == -1) {
+                perror("Erro fork");
+                kill(getppid(), SIGTERM);
+                return -1;
+            }
+            if (pid == 0) {
+                ContextoPosto ctx;
+                memset(&ctx, 0, sizeof(ctx));
+                ctx.indice = i; ctx.fd_dados = fd_dados;
+                ctx.fd_alertas = fd_alertas; ctx.mem = mem;
+                posto_main(&ctx);
+                _exit(EXIT_SUCCESS);
+            }
+
+        }
+
     return 0;
 }
 
@@ -366,7 +457,25 @@ static void esperar_postos(void)
      *  - se quiseres saber como cada um terminou: wait(&status) e
      *    WIFEXITED / WEXITSTATUS / WIFSIGNALED
      */
+
+    while (1) {
+        if(wait(NULL) > 0) {
+            continue;
+        }
+
+        if (errno == ECHILD) {
+            break;
+        }
+
+        if (errno == EINTR) {
+            continue;
+        }
+        
+        perror("wait");
+        break;
+    }
 }
+
 
 int main(int argc, char *argv[])
 {
