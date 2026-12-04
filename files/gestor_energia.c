@@ -202,6 +202,30 @@ static void tratar_dados(void)
      *
      * Usa fflush(stdout) se printf não aparecer logo (ou termina com '\n').
      */
+
+    int potencia_kw;
+    ssize_t n = read(fd_dados, &potencia_kw, sizeof(potencia_kw));
+    if (n == -1) {
+        if (errno != EINTR)
+            perror("tratar dados - problema no read da potencia kw");
+        return;
+
+    }else if (n == 0) {
+        fprintf(stderr,"tratar dados - EOF não é suposto acontecer pois o pipe foi aberto com o O_RDWR. portanto supostamente há sempre um escritor\n");
+        return;
+    }else if (n != sizeof(potencia_kw)) {
+        fprintf(stderr, "A leitura está imcompleta, o valor (%zd bytes) vai ser ignorado\n", n);
+        return;
+    }
+
+
+    // chegando aqui ja sabemos que n == 4, portanto podemos tratar do resto da operação
+
+    if (potencia_kw > 0 ) {
+        energia_total_kwh += potencia_kw * (INTERVALO_ENVIO_S / 60.0) * FATOR_H_SIM_POR_MIN_REAL;
+        fprintf(stdout,"Energia total fornecida: %lf kWh | Potencia a ser fornecida: %d kw  \n",energia_total_kwh,potencia_kw);
+
+    }
 }
 
 static void tratar_alerta(void)
@@ -217,6 +241,24 @@ static void tratar_alerta(void)
      *  - imprimir com destaque, ex.: printf("[ALERTA] %s\n", msg);
      *    (podes usar códigos ANSI para cor: "\033[1;31m" ... "\033[0m")
      */
+
+    char msg[TAM_MSG_ALERTA];
+    ssize_t n = read(fd_alertas, msg, sizeof(msg));
+    if (n == -1) {
+        if (errno != EINTR)
+            perror("tratar alerta - erro no read de alertas ");
+        return;
+    }else if (n == 0) {
+        fprintf(stderr,"tratar alerta - EOF não é suposto acontecer pois o pipe foi aberto com o O_RDWR. portanto supostamente há sempre um escritor\n");
+        return;
+    }else if (n != sizeof(msg)) {
+        fprintf(stderr, "A leitura está imcompleta, o valor (%zd bytes) vai ser ignorado\n", n);
+        return;
+    }
+
+    if (msg[TAM_MSG_ALERTA -1] == '\0') {
+        printf("[ALERTA] %s \n", msg);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,10 +287,7 @@ static int ciclo_principal(void)
      *      if (FD_ISSET(fd_alertas, &rfds)) tratar_alerta();
      *  }
      *
-     *                         isto é apenas para testar ja que o ciclo principal nao esta feito e o programa acaba e nao da para fazer os testes
-     *                         while (!terminar)
-                                 pause();
-                                return 0;
+     *
      *
      * Nota: os dois ifs são independentes (NÃO else if), porque os dois pipes
      * podem estar prontos ao mesmo tempo.
@@ -256,6 +295,28 @@ static int ciclo_principal(void)
      * Versão sem o extra de 10%: ler só de um pipe com read() bloqueante
      * deixaria o outro "à espera" -> é exatamente o que o enunciado quer evitar.
      */
+
+    while (!terminar) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd_dados, &rfds);
+        FD_SET(fd_alertas, &rfds);
+        int nfds = ((fd_dados > fd_alertas) ? fd_dados : fd_alertas) + 1;
+
+        int r = select(nfds, &rfds, NULL, NULL, NULL);
+        if (r == -1) {
+            if (errno == EINTR) continue;
+            perror("select"); return -1;
+        }
+
+        if (FD_ISSET(fd_dados, &rfds)) tratar_dados();
+        if (FD_ISSET(fd_alertas, &rfds)) tratar_alerta();
+
+    }
+
+
+
+
     return 0;
 
 }
