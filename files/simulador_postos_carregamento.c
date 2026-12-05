@@ -87,10 +87,8 @@ static void mem_unlock(ContextoPosto *ctx)
 
    if (sem_post(&ctx->mem->mutex) == -1) {
        perror("sem_post");
-       return;
-   }
 
-    printf("sem_post: mutex unlocked\n");
+   }
 
 }
 
@@ -115,7 +113,7 @@ static int enviar_potencia(const ContextoPosto *ctx, int potencia_kw)
 
         bytes = write(ctx->fd_dados, &potencia_kw, sizeof(int));
 
-    } while (bytes == -1 && errno != EINTR);
+    } while (bytes == -1 && errno == EINTR);
 
         if (bytes == -1) {
 
@@ -144,7 +142,13 @@ static int enviar_alerta(const ContextoPosto *ctx, pid_t pid_alterado, int entro
     char msg[TAM_MSG_ALERTA];
     memset(msg, 0 , sizeof(msg));
 
-    snprintf(msg, sizeof (msg),"Aviso: O posto %d entrou em manutenção.",(int)pid_alterado);
+
+
+    if (entrou == 1) {
+        snprintf(msg, sizeof (msg),"Aviso: %d entrou em manutenção",(int)pid_alterado);
+    }else {
+        snprintf(msg, sizeof (msg),"Aviso: %d terminou manutenção",(int)pid_alterado);
+    }
 
     ssize_t bytes;
 
@@ -249,7 +253,13 @@ static void verificar_alteracoes(ContextoPosto *ctx)
      * pena guardar o que é preciso enviar e enviar depois do mem_unlock.
      */
     mem_lock(ctx);
-    for (int j = 0; j < ctx->mem->n_postos - 1; j++) {
+    for (int j = 0; j < ctx->mem->n_postos; j++) {
+        if (j == ctx->indice) {
+            continue;
+        }
+        if (ctx->mem->postos[j].pid == 0) {
+            continue;
+        }
         if ( ctx->mem->postos[j].estado != ctx->vistos[j]) {
             int eleito = eleger_reporter(ctx, j);
             if (eleito == ctx->indice) {
@@ -291,12 +301,16 @@ static int fase_fornecimento(ContextoPosto *ctx)
 
     double segundos_reais = duracao_h_sim / FATOR_H_SIM_POR_MIN_REAL * 60.0;
 
-    double n_envios = segundos_reais / INTERVALO_ENVIO_S;
-
-    while (!terminar) {
-        enviar_potencia(ctx, potencia_kw);
+    int n_envios = segundos_reais / INTERVALO_ENVIO_S;
+    int vezes = 0;
+    while (!terminar && vezes <  n_envios) {
+        if (enviar_potencia(ctx, potencia_kw) == -1) {
+            return -1;
+        }
         verificar_alteracoes(ctx);
         sleep(INTERVALO_ENVIO_S);
+
+      vezes++;
     }
 
     return 0;
@@ -323,6 +337,17 @@ static void fase_manutencao(ContextoPosto *ctx)
      *     perdido eventos dos outros enquanto dormias) - decide como tratar.
      *     O posto em manutenção "não carrega qualquer veículo" e não vigia.
      */
+
+    sincronizar_estado(ctx, MANUTENCAO);
+    if (sleep(DURACAO_MANUTENCAO_S) == EINTR) {
+        return;
+    }
+    sincronizar_estado(ctx, ATIVO);
+
+
+
+
+
     (void)ctx;
 }
 
@@ -523,20 +548,31 @@ static int abrir_pipes_escrita(int *fd_dados, int *fd_alertas)
      *    assim só há um open por pipe, no pai.
      */
 
+
     *fd_alertas = open (PIPE_ALERTAS, O_WRONLY);
+
     if (*fd_alertas == -1) {
-        perror("problema a abrir pipe de alertas");
-        return -1;
+        if (errno == ENOENT) {
+            printf ("Arranque primeiro o gestor_energia.\n");
+            return -1;
+        }
     }
 
     *fd_dados = open (PIPE_CARREGAMENTO, O_WRONLY);
-    if (*fd_dados == -1) {
-        perror("problema a abrir pipe de dados sobre o carregamento");
 
+    if (*fd_dados == -1) {
+        if (errno == ENOENT) {
+            printf ("Arranque primeiro o gestor_energia.\n");
+            close(*fd_alertas);
+            *fd_alertas = -1;
+            return -1;
+        }
+        perror("Erro abrir_pipes_escrita");
         close(*fd_alertas);
         *fd_alertas = -1;
         return -1;
     }
+
 
 
     return 0;
@@ -571,7 +607,7 @@ static int criar_postos(int n, MemoriaPartilhada *mem, int fd_dados, int fd_aler
             pid_t pid = fork();
             if (pid == -1) {
                 perror("Erro fork");
-                kill(getppid(), SIGTERM);
+                kill(0, SIGTERM);
                 return -1;
             }
             if (pid == 0) {
