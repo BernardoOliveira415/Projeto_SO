@@ -69,13 +69,29 @@ static void mem_lock(ContextoPosto *ctx)
      *    repete enquanto isso acontecer.
      *  - outro erro: perror("sem_wait") (decide se terminas o posto).
      */
-    (void)ctx;
+
+    while (sem_wait(&ctx->mem->mutex) == -1) {
+        if (errno == EINTR) {
+            continue;
+        }
+        perror("sem_wait");
+        return;
+    }
+
+
 }
 
 static void mem_unlock(ContextoPosto *ctx)
 {
     /* TODO: sem_post(&ctx->mem->mutex); e verificar o retorno. */
-    (void)ctx;
+
+   if (sem_post(&ctx->mem->mutex) == -1) {
+       perror("sem_post");
+       return;
+   }
+
+    printf("sem_post: mutex unlocked\n");
+
 }
 
 /* ---- Comunicação ---- */
@@ -92,7 +108,25 @@ static int enviar_potencia(const ContextoPosto *ctx, int potencia_kw)
      * Escritas de 4 bytes são atómicas: vários postos podem escrever no
      * mesmo pipe sem as mensagens se misturarem.
      */
-    (void)ctx; (void)potencia_kw;
+
+    ssize_t bytes;
+
+    do {
+
+        bytes = write(ctx->fd_dados, &potencia_kw, sizeof(int));
+
+    } while (bytes == -1 && errno != EINTR);
+
+        if (bytes == -1) {
+
+            if (errno == EPIPE) {
+                return -1;
+            }
+          perror("write");
+            return -1;
+        }
+
+
     return 0;
 }
 
@@ -107,7 +141,29 @@ static int enviar_alerta(const ContextoPosto *ctx, pid_t pid_alterado, int entro
      *  - verificar o retorno como em enviar_potencia()
      * Usa snprintf, NUNCA sprintf (evita buffer overflow).
      */
-    (void)ctx; (void)pid_alterado; (void)entrou;
+    char msg[TAM_MSG_ALERTA];
+    memset(msg, 0 , sizeof(msg));
+
+    snprintf(msg, sizeof (msg),"Aviso: O posto %d entrou em manutenção.",(int)pid_alterado);
+
+    ssize_t bytes;
+
+    do {
+
+        bytes = write(ctx->fd_alertas, msg, sizeof(msg));
+
+    } while (bytes == -1 && errno != EINTR);
+
+    if (bytes == -1) {
+
+        if (errno == EPIPE) {
+            return -1;
+        }
+        perror("write");
+        return -1;
+    }
+
+
     return 0;
 }
 
@@ -120,7 +176,11 @@ static void sincronizar_estado(ContextoPosto *ctx, EstadoPosto novo)
      *  ctx->mem->postos[ctx->indice].estado = novo;
      *  mem_unlock(ctx);
      */
-    (void)ctx; (void)novo;
+
+    mem_lock(ctx);
+    ctx->mem->postos[ctx->indice].estado = novo;
+    mem_unlock(ctx);
+
 }
 
 static int eleger_reporter(const ContextoPosto *ctx, int indice_excluido)
@@ -136,8 +196,24 @@ static int eleger_reporter(const ContextoPosto *ctx, int indice_excluido)
      *  - entre os restantes, escolher o de MENOR pid
      *  - devolver o seu índice (ou -1 se nenhum candidato, ex.: N == 1)
      */
-    (void)ctx; (void)indice_excluido;
-    return -1;
+
+     int eleito = -1;
+    for (int j = 0; j < ctx->mem->n_postos; j++) {
+        if (j == indice_excluido) {
+            continue;
+        }
+        if (ctx->mem->postos[j].pid == 0 || ctx->mem->postos[j].estado != ATIVO) {
+            continue;
+        }
+
+        if (eleito == -1) {
+            eleito = j;
+        }
+        if(ctx->mem->postos[eleito].pid > ctx->mem->postos[j].pid) {
+            eleito = j;
+        }
+    }
+    return eleito;
 }
 
 static void verificar_alteracoes(ContextoPosto *ctx)
@@ -172,7 +248,18 @@ static void verificar_alteracoes(ContextoPosto *ctx)
      * se o pipe encher (write bloquearia com o mutex preso!). Pensa se vale a
      * pena guardar o que é preciso enviar e enviar depois do mem_unlock.
      */
-    (void)ctx;
+    mem_lock(ctx);
+    for (int j = 0; j < ctx->mem->n_postos - 1; j++) {
+        if ( ctx->mem->postos[j].estado != ctx->vistos[j]) {
+            int eleito = eleger_reporter(ctx, j);
+            if (eleito == ctx->indice) {
+                enviar_alerta(ctx, ctx->mem->postos[j].pid, ctx->mem->postos[j].estado == MANUTENCAO);
+            }
+            ctx->vistos[j] = ctx->mem->postos[j].estado;
+        }
+    }
+    mem_unlock(ctx);
+
 }
 
 /* ---- Fases do ciclo do posto ---- */
@@ -196,14 +283,30 @@ static int fase_fornecimento(ContextoPosto *ctx)
      *
      * Devolve 0 em sucesso, -1 se houve erro de escrita (ex.: EPIPE).
      */
-    (void)ctx;
+    int potencia_kw =POTENCIAS_KW[rand() % N_POTENCIAS];
+    int dmax = CARGA_MAX_H_SIM;
+    int dmin = CARGA_MIN_H_SIM;
+
+    int duracao_h_sim =rand() % (dmax - dmin + 1) + dmin;
+
+    double segundos_reais = duracao_h_sim / FATOR_H_SIM_POR_MIN_REAL * 60.0;
+
+    double n_envios = segundos_reais / INTERVALO_ENVIO_S;
+
+    while (!terminar) {
+        enviar_potencia(ctx, potencia_kw);
+        verificar_alteracoes(ctx);
+        sleep(INTERVALO_ENVIO_S);
+    }
+
     return 0;
 }
 
 static int deve_entrar_em_manutencao(void)
 {
     /* TODO: return (rand() % 100) < PROB_MANUTENCAO_PERCENT; */
-    return 0;
+    return (rand() % 100) < PROB_MANUTENCAO_PERCENT;
+
 }
 
 static void fase_manutencao(ContextoPosto *ctx)
@@ -246,7 +349,29 @@ static void posto_main(ContextoPosto *ctx)
      * O filho NUNCA pode devolver o controlo ao main() do pai: quem chama
      * esta função deve terminar com _exit().
      */
-    (void)ctx;
+
+    srand(time(NULL) ^ getpid());
+    mem_lock(ctx);
+    int i = ctx->indice;
+    ctx->mem->postos[i].pid = getpid();
+    ctx->mem->postos[i].estado = ATIVO;
+    mem_unlock(ctx);
+
+
+    for (int j = 0; j < ctx->mem->n_postos; j++) {
+
+        ctx->vistos[j] = ATIVO;
+
+    }
+
+    while (!terminar) {
+        if (fase_fornecimento(ctx) == -1) break;
+        verificar_alteracoes(ctx);
+        if (deve_entrar_em_manutencao()) fase_manutencao(ctx);
+    }
+    close(ctx->fd_alertas);
+    close(ctx->fd_dados);
+
 }
 
 /* ================================================================== */
@@ -397,7 +522,23 @@ static int abrir_pipes_escrita(int *fd_dados, int *fd_alertas)
      *  - abrir ANTES dos fork(): os filhos herdam os descritores abertos, e
      *    assim só há um open por pipe, no pai.
      */
-    (void)fd_dados; (void)fd_alertas;
+
+    *fd_alertas = open (PIPE_ALERTAS, O_WRONLY);
+    if (*fd_alertas == -1) {
+        perror("problema a abrir pipe de alertas");
+        return -1;
+    }
+
+    *fd_dados = open (PIPE_CARREGAMENTO, O_WRONLY);
+    if (*fd_dados == -1) {
+        perror("problema a abrir pipe de dados sobre o carregamento");
+
+        close(*fd_alertas);
+        *fd_alertas = -1;
+        return -1;
+    }
+
+
     return 0;
 }
 
@@ -470,7 +611,7 @@ static void esperar_postos(void)
         if (errno == EINTR) {
             continue;
         }
-        
+
         perror("wait");
         break;
     }
