@@ -339,16 +339,18 @@ static void fase_manutencao(ContextoPosto *ctx)
      */
 
     sincronizar_estado(ctx, MANUTENCAO);
-    if (sleep(DURACAO_MANUTENCAO_S) == EINTR) {
+    unsigned int restante = sleep(DURACAO_MANUTENCAO_S);
+    if (restante > 0) {
         return;
     }
     sincronizar_estado(ctx, ATIVO);
-
-
-
-
-
-    (void)ctx;
+    mem_lock(ctx);
+    for (int j = 0; j < ctx->mem->n_postos; j++) {
+        if ( ctx->mem->postos[j].estado != ctx->vistos[j]) {
+            ctx->vistos[j] = ctx->mem->postos[j].estado;
+        }
+    }
+    mem_unlock(ctx);
 }
 
 /* ---- Função principal do filho ---- */
