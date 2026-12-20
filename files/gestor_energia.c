@@ -44,16 +44,15 @@ static void tratar_sinal(int sig)
 /* ------------------------------------------------------------------ */
 static int instalar_sinais(void)
 {
-    /*
-     * TODO:
-     *  - declarar 'struct sigaction sa;' e pô-la a zeros (memset ou = {0})
-     *  - sa.sa_handler = tratar_sinal;
-     *  - sigemptyset(&sa.sa_mask);
-     *  - NÃO usar SA_RESTART: queremos que o select() seja interrompido
-     *    (devolve -1 com errno == EINTR) para o ciclo reparar na flag.
-     *  - sigaction(SIGINT, &sa, NULL) e também para SIGTERM
-     *  - verificar o retorno de sigaction (-1 = erro -> perror + return -1)
+
+    /*esta funcao define o nosso handler de sinais "tratar_sinal"
+     *usando o sigemptyset para esvasiar a sa_mask fazendo que o mais nenhum sinal fica bloqueado para alem do proprio enquanto o handler corre
+     *o sigaction associa o SIGINT e o SIGTERM ao nosso handler e se devolver -1 faz perror e return -1
+     *
+     *a sa_flags fica a 0 sem sa_restart, assim um sinal interrompe o select do ciclo principal fazendo que ele devolva -1 com EINTR
+     *e é isso que permite o ciclo reparar na flag terminar
      */
+
 
     struct sigaction sa = {0};
     sa.sa_handler = tratar_sinal;
@@ -76,14 +75,11 @@ static int instalar_sinais(void)
 /* ------------------------------------------------------------------ */
 static int criar_pipes(void)
 {
+
     /*
-     * TODO: para cada um de PIPE_CARREGAMENTO e PIPE_ALERTAS:
-     *  - mkfifo(caminho, 0666)
-     *  - se devolver -1 E errno == EEXIST, não é erro grave: o pipe sobrou
-     *    de uma execução anterior. Decide: reutilizar ou fazer unlink e
-     *    voltar a criar (explica a decisão nos comentários/relatório).
-     *  - qualquer outro erro: perror("mkfifo") e return -1
-     *  - se o segundo mkfifo falhar, não te esqueças de apagar o primeiro.
+     * esta funcao cria os nossos named pipes, com permissoes de leitura e escrita.
+     * se o namedpipe já existir primeiro fazemos unlink e voltamos a criar o namedpipe
+     * se existir outro erro qualquer retornamos -1
      */
 
     if (mkfifo(PIPE_CARREGAMENTO, 0666) == -1) {
@@ -129,24 +125,13 @@ static int criar_pipes(void)
 
 static int abrir_pipes(void)
 {
+
     /*
-     * TODO: abrir os dois pipes para LEITURA (fd_dados e fd_alertas).
-     *
-     * Cuidado com 2 problemas clássicos de FIFOs:
-     *
-     *  a) open(O_RDONLY) BLOQUEIA até aparecer um escritor. Se abrires o
-     *     primeiro pipe assim, o gestor fica preso e nunca chega ao segundo.
-     *
-     *  b) Quando o último escritor fecha o pipe, read() devolve 0 (EOF) e o
-     *     select() passa a dizer "pronto para leitura" SEMPRE -> ciclo
-     *     infinito a 100% de CPU.
-     *
-     * Truque simples para os dois: abrir com O_RDWR. No Linux isto não
-     * bloqueia, e como o próprio gestor conta como escritor, nunca há EOF.
-     * (Alternativa: O_RDONLY | O_NONBLOCK + tratar read()==0 reabrindo o pipe.)
-     * Decide e documenta a escolha.
-     *
-     * Verifica o retorno de cada open() (-1 -> perror + return -1).
+     * esta funcao abre os pipes para leitura, aqui decicimos abrir os pipes para leitura e escrita (O_RDWR)
+     * se abrirmos os pipes apenas para leitura e nao há nenhum escritor o read ia devolver sempre 0 (EOF) e o select ia ficar num ciclo infinito a 100%cpu
+     * e se fizermos o open apenas para read ia bloquear até aparecer um escritor e o gestor ficaria preso antes de chegar ao segundo pipe
+     * na abertura da pipe "PIPE_CARREGAMENTO" se der erro ao abrir fecha tbm a "PIPE_ALERTAS".
+     * garantindo que se houver algum erro as duas pipes ficam fechadas
      */
 
     fd_alertas = open (PIPE_ALERTAS, O_RDWR);
@@ -165,10 +150,6 @@ static int abrir_pipes(void)
     }
 
 
-
-
-
-
     return 0;
 }
 
@@ -177,30 +158,16 @@ static int abrir_pipes(void)
 /* ------------------------------------------------------------------ */
 static void tratar_dados(void)
 {
+
     /*
-     * Chamada quando select() diz que fd_dados tem dados.
+     * esta funcao faz read dos dados da pipe de carregamento, verificamos o valor de n,
+     * se devolver -1 e se o erro for diferente EINTR imprimimos o erro e a funcao sai sem fazer mais nada
+     * se o n vier com = 0 é o EOF, quer diser que nao tem nenhum escritor. o que nao é suposto acontecer pois abrimos as pipes com O_RDWR
+     * portanto existe sempre pelomenos 1 escritor
+     * se o valor do n for diferente do sizeof(potencia_kw) ignoramos essa leitura pois está imcompleta
      *
-     * TODO:
-     *  - int potencia_kw; ssize_t n = read(fd_dados, &potencia_kw, sizeof potencia_kw);
-     *  - n == -1  -> se errno == EINTR ignora, senão perror
-     *  - n == 0   -> EOF (não deve acontecer se usaste O_RDWR)
-     *  - n != sizeof potencia_kw -> leitura parcial: decide como tratar
-     *    (com escritas atómicas de 4 bytes não devia acontecer)
-     *  - SÓ se potencia_kw > 0 (enunciado):
-     *        energia_total_kwh += potencia_kw * (INTERVALO_ENVIO_S / 60.0)
-     *                             * FATOR_H_SIM_POR_MIN_REAL;
-     *        (confirma a fórmula com o exemplo 100 kW * 1 min * 24 = 2400)
-     *  - imprimir, ex.:
-     *        [DADOS] Energia total fornecida: %.1f kWh | [DADOS] Potência a ser fornecida: %d kW
+     *depois que ja tratamos todos os erros e verificamos que n == 4 entao calculamos a energia total
      *
-     * DECISÃO A DOCUMENTAR: o que é "Potência a ser fornecida"?
-     *   (1) o último valor lido, ou
-     *   (2) a soma das potências de todos os postos que estão a carregar agora?
-     *   O enunciado não diz; a (2) exige o gestor saber quem enviou o quê,
-     *   o que com um pipe partilhado de inteiros não é possível sem mudar o
-     *   formato. Explica a tua escolha no relatório.
-     *
-     * Usa fflush(stdout) se printf não aparecer logo (ou termina com '\n').
      */
 
     int potencia_kw;
@@ -231,15 +198,9 @@ static void tratar_dados(void)
 static void tratar_alerta(void)
 {
     /*
-     * Chamada quando select() diz que fd_alertas tem dados.
-     *
-     * TODO:
-     *  - char msg[TAM_MSG_ALERTA];
-     *  - ssize_t n = read(fd_alertas, msg, sizeof msg);
-     *  - tratar -1 / 0 / parcial como em tratar_dados()
-     *  - garantir terminador: msg[TAM_MSG_ALERTA - 1] = '\0';
-     *  - imprimir com destaque, ex.: printf("[ALERTA] %s\n", msg);
-     *    (podes usar códigos ANSI para cor: "\033[1;31m" ... "\033[0m")
+     * nesta funcao nos tratamos dos alertas na "PIPE_ALERTAS", fazemos o read na pipe e fazemos as mesmas verificacoes de erros que na funcao tratar_dados
+     * depois de passar pelas verificaçoes e de verificarmos se a ultima posicao do array msg ter o terminador de string "\0" escrevemos o alerta
+     * (porque sem o terminador o printf continua a ler a memoria para alem do msg)
      */
 
     char msg[TAM_MSG_ALERTA];
@@ -267,33 +228,21 @@ static void tratar_alerta(void)
 static int ciclo_principal(void)
 {
     /*
-     * TODO:
-     *  while (!terminar) {
-     *      fd_set rfds;
-     *      FD_ZERO(&rfds);
-     *      FD_SET(fd_dados, &rfds);
-     *      FD_SET(fd_alertas, &rfds);
-     *      int nfds = (maior dos dois fds) + 1;
+     * nesta funcao temos o ciclo que vai executar o ciclo do programa,
+     * enquanto o programa nao for terminado, define um conjunto de File decriptors rfds com o tipo fd_set
+     * adicionamos os FDs ao &rfds com FD_SET()
      *
-     *      // IMPORTANTE: select() ALTERA rfds, por isso reconstrói-o
-     *      // a cada volta do ciclo (por isso está dentro do while).
-     *      int r = select(nfds, &rfds, NULL, NULL, NULL);
+     * depois descobrimos o maior File decriptor e defenimos como nfds + 1 (este é o primeiro armumento do select, fica como nfds +1
+     * pois o select verifica todos dos FDs de 0 a nfds -1)
      *
-     *      if (r == -1) {
-     *          if (errno == EINTR) continue;   // Ctrl+C: volta e testa 'terminar'
-     *          perror("select"); return -1;
-     *      }
-     *      if (FD_ISSET(fd_dados, &rfds))   tratar_dados();
-     *      if (FD_ISSET(fd_alertas, &rfds)) tratar_alerta();
-     *  }
+     * agora com o select monitorizamos os File decriptors ao mesmo tempo, até que um deles tenha dados ou que chegue um sinal
+     * (depois do select() os valores do rfds são modificados e apenas ficam os FDs que estao prontos para leitura)
+     * com um if verificamos se o select deu erro (== -1) se o erno for EINTR continua o ciclo para voltar a testar a flag terminar. se nao faz return -1
      *
+     * depois com FD_ISSET verificamos se as fifo estao prontas e chamamos as funçoes para tratar dos valores
+     * (como o select altera o valor do rfds. no inicio do ciclo faz sempre FD_ZERO para limpar o conjunto
+     * e adicionamos as FDs denovo ao rfds a cada iteracao do ciclo)
      *
-     *
-     * Nota: os dois ifs são independentes (NÃO else if), porque os dois pipes
-     * podem estar prontos ao mesmo tempo.
-     *
-     * Versão sem o extra de 10%: ler só de um pipe com read() bloqueante
-     * deixaria o outro "à espera" -> é exatamente o que o enunciado quer evitar.
      */
 
     while (!terminar) {
@@ -314,9 +263,6 @@ static int ciclo_principal(void)
 
     }
 
-
-
-
     return 0;
 
 }
@@ -326,13 +272,16 @@ static int ciclo_principal(void)
 /* ------------------------------------------------------------------ */
 static void limpar(void)
 {
+
     /*
-     * TODO:
-     *  - se fd_dados / fd_alertas != -1: close() em cada um
-     *  - unlink(PIPE_CARREGAMENTO); unlink(PIPE_ALERTAS);
-     *    (ignora ENOENT; qualquer outro erro: perror)
-     * Esta função deve poder ser chamada em QUALQUER ponto de falha do main.
+     * nesta funcao nos verificamos se os File decriptors de dados e alertas sao != -1
+     * depois fazemos close das FDs, se der erro escrevemos o valor do erro com o perror
+     * no fim definimos o valor da FD = -1  assim quando o limpar for chamado nao vai fechar um numero de outro fd que pode pertencer a outro ficheiro
+     *
+     * de seguida fazemos unlink das named pipes se der errno != ENOENT, ou seja se nao achar o ficheiro no caminho indicado devolvemos o valor do erro com perror
+     *
      */
+
     if (fd_dados != -1) {
         if (close(fd_dados) == -1) {
             perror("limpar - close pipe carregamento");
@@ -347,11 +296,11 @@ static void limpar(void)
         fd_alertas = -1;
     }
 
-    if (unlink(PIPE_CARREGAMENTO) == -1 && errno == ENOENT) {
+    if (unlink(PIPE_CARREGAMENTO) == -1 && errno != ENOENT) {
         perror("limpar - unlink pipe carregamento");
     }
 
-    if (unlink(PIPE_ALERTAS) == -1 && errno == ENOENT) {
+    if (unlink(PIPE_ALERTAS) == -1 && errno != ENOENT) {
         perror("limpar - unlink pipe alertas");
     }
 }
@@ -361,9 +310,10 @@ int main(void)
     if (instalar_sinais() == -1)
         return EXIT_FAILURE;
 
-    if (criar_pipes() == -1)
+    if (criar_pipes() == -1) {
+        limpar();
         return EXIT_FAILURE;
-
+    }
     if (abrir_pipes() == -1) {
         limpar();
         return EXIT_FAILURE;
