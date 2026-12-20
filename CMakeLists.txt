@@ -9,4 +9,5 @@ add_executable(projetoSO
         files/common.h
         files/gestor_energia.c
         files/Makefile
-        files/simulador_postos_carregamento.c)
+        files/simulador_postos_carregamento.c
+)

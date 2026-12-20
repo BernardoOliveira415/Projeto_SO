@@ -1,5 +1,5 @@
 /*
- * simulador_postos_carregamento.c (enunciado, secção 3.2)
+ * simulador_postos_carregamento.c
  *
  * Uso: ./simulador_postos_carregamento <N>
  *
@@ -30,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Potências (kW) de diferentes modelos de carros elétricos. Podes alterar. */
+/* Potências (kW) de diferentes modelos de carros elétricos. */
 static const int POTENCIAS_KW[] = { 3, 7, 11, 22, 50, 150 };
 #define N_POTENCIAS ((int)(sizeof POTENCIAS_KW / sizeof POTENCIAS_KW[0]))
 
@@ -43,10 +43,7 @@ static void tratar_sinal(int sig)
     terminar = 1;
 }
 
-/*
- * Tudo o que um posto precisa, agrupado num struct e passado por ponteiro.
- * (Em Go seria um struct com métodos; em C passas o ponteiro como 1.º argumento.)
- */
+
 typedef struct {
     int indice;                      /* posição deste posto em mem->postos[] */
     int fd_dados;                    /* escrita em /tmp/pipe_carregamento    */
@@ -63,7 +60,7 @@ typedef struct {
 /* ---- Mutex da memória partilhada ---- */
 static void mem_lock(ContextoPosto *ctx)
 {
-   
+
 
     while (sem_wait(&ctx->mem->mutex) == -1) {
         if (errno == EINTR) {
@@ -89,7 +86,6 @@ static void mem_unlock(ContextoPosto *ctx)
 /* ---- Comunicação ---- */
 static int enviar_potencia(const ContextoPosto *ctx, int potencia_kw)
 {
-
 
     ssize_t bytes;
 
@@ -234,7 +230,7 @@ static int fase_fornecimento(ContextoPosto *ctx)
 
 static int deve_entrar_em_manutencao(void)
 {
-    /* TODO: return (rand() % 100) < PROB_MANUTENCAO_PERCENT; */
+
     return (rand() % 100) < PROB_MANUTENCAO_PERCENT;
 
 }
@@ -261,7 +257,7 @@ static void fase_manutencao(ContextoPosto *ctx)
 /* ---- Função principal do filho ---- */
 static void posto_main(ContextoPosto *ctx)
 {
-
+    
 
     srand(time(NULL) ^ getpid());
     mem_lock(ctx);
@@ -294,7 +290,11 @@ static void posto_main(ContextoPosto *ctx)
 static int instalar_sinais(void)
 {
 
-
+    /*
+     * nesta funcao insatalamos os sinais SIGINT e SIGTERM no handler(se der erro escrevemos o erro e return -1)
+     * e ignoramos o SIGPIPE com a funcao signal() se der erro escrevemos o erro e tbm return -1
+     *
+     */
 
     struct sigaction sa = {0};
     sa.sa_handler = tratar_sinal;
@@ -323,6 +323,20 @@ static int instalar_sinais(void)
 static int validar_argumento(int argc, char *argv[], int *n)
 {
 
+
+    /*
+     * nesta funcao verificamos os argumentos, primeiro verificamos se temos um numer de argumentos diferentes de 2(se for verdade escrevemos o erro e return -1)
+     * com a funcao strtol convertemos string(char *) para long int assim conseguimos verificar o "fim" do 2 argumento (n de postos)
+     * e se tivermos "10abc" como argumento entao o fim dele será "a" ao invés de \0  o que é invalido
+     *
+     * deseguida se o strtol devolver LONG_MAX ou LONG_MIN qur diser que o valor que estamos a tentar converter é demasiado grande ou pequeno para caber num long
+     * esse limite é definido na <limits.h>
+     *
+     * no fim verificamos se o valor do argumento é negativo ou superior ao MAX_POSTOS.
+     * para nao aceitarmos valores negativos nem superiores aos limites definidos no MAX_POSTOS
+     *
+     *guardamos o (int) valor em *n e return 0 se passar em todas as nossas verificacoes
+     */
 
     *n = 0;
 
@@ -358,7 +372,17 @@ static int validar_argumento(int argc, char *argv[], int *n)
 
 static MemoriaPartilhada *criar_memoria_partilhada(int n)
 {
-
+    /*
+     * nesta funcao estamos a criar a memoria partilhada com o mmap usando sizeof(MemoriaPartilhada) para calcular o tamanho em bytes da estrutura
+     * e PROT_READ | PROT_WRITE para permitir ler e escrever
+     *  MAP_SHARED | MAP_ANONYMOUS para indicar que é uma zona de memoria partilhada e que nao esta associada a nenhum ficheiro
+     *
+     *  depois de criar a *mem e de verificar que nao deu nenhum erro com MAP_FAILED
+     *  inicializamos o mutex que esta dentro da Memoria pertilhada com sem_init passando o endereço de memoria do mutex
+     *  e que vai ser usado entre processos e com um valor inicial de 1
+     *  no fim return mem
+     *
+     */
 
     MemoriaPartilhada *mem = mmap(NULL, sizeof(MemoriaPartilhada), PROT_READ | PROT_WRITE , MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
@@ -384,7 +408,9 @@ static MemoriaPartilhada *criar_memoria_partilhada(int n)
 
 static void destruir_memoria_partilhada(MemoriaPartilhada *mem)
 {
-
+    /*
+     * nesta funcao removemos tudo o que criamos anteriormente com o sem_destroy para remover o mutex e munmap para remover o mapeamento de memoria partilhada
+     */
     sem_destroy(&mem->mutex);
     munmap(mem, sizeof *mem);
 
@@ -394,6 +420,10 @@ static void destruir_memoria_partilhada(MemoriaPartilhada *mem)
 static int abrir_pipes_escrita(int *fd_dados, int *fd_alertas)
 {
 
+    /*
+     * nesta funcao abrimos os pipes para escrita com a funcao open() se o segundo open der erro fecha o primeiro antes de fazer return -1
+     * se o errno == ENOENT devolve o erro avisando que tem que se iniciar o gestor primeiro o ENOENT indica que nao existe nenhum ficheiro no caminha especificado
+     */
 
 
     *fd_alertas = open (PIPE_ALERTAS, O_WRONLY);
@@ -428,6 +458,15 @@ static int abrir_pipes_escrita(int *fd_dados, int *fd_alertas)
 static int criar_postos(int n, MemoriaPartilhada *mem, int fd_dados, int fd_alertas)
 {
 
+    /*
+     * nesta funçao nós criamos os postos/childs
+     * com um ciclo for nos corremos n vezes o fork()
+     * se o fork der erro envia o sinal ao grupo de processos childs para terminarem
+     * se nao devolver erro coloca a ctx do tipo ContextoPosto com os valores preenchidos na funçao posto_main()
+     *
+     */
+
+
         for (int i = 0; i < n; i++) {
             pid_t pid = fork();
             if (pid == -1) {
@@ -451,7 +490,11 @@ static int criar_postos(int n, MemoriaPartilhada *mem, int fd_dados, int fd_aler
 
 static void esperar_postos(void)
 {
-
+    /*
+     * nesta funcao temos um ciclo while, em que esperamos que todos os filhos terminem
+     * se der erro com errno == ECHILD nao existe processos child, e da break
+     * se der erro com errno == EINTR continua o ciclo
+     */
 
     while (1) {
         if(wait(NULL) > 0) {

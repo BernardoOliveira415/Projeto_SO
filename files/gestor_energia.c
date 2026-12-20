@@ -1,5 +1,5 @@
 /*
- * gestor_energia.c - "Servidor" de monitorização (enunciado, secção 3.1)
+ * gestor_energia.c - "Servidor" de monitorização
  *
  * Fluxo geral:
  *   1. instalar handler de SIGINT (Ctrl+C)
@@ -32,7 +32,7 @@ static int fd_alertas = -1;    /* leitura de /tmp/pipe_alertas      */
 
 static double energia_total_kwh = 0.0;   /* total acumulado (kWh simulados) */
 
-/* O handler só levanta a flag. NÃO faças unlink/printf aqui dentro. */
+
 static void tratar_sinal(int sig)
 {
     (void)sig;

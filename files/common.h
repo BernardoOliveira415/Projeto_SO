@@ -4,11 +4,9 @@
  *
  * Tudo o que os dois programas têm de "combinar" fica aqui: caminhos dos
  * pipes, tamanho das mensagens, fator de tempo simulado, estrutura da
- * memória partilhada. Assim, se mudares um valor, mudas num só sítio.
+ * memória partilhada.
  *
- * Nota (Go vs C): isto é o equivalente a um package comum, mas em C é um
- * ficheiro .h que cada .c inclui com #include "common.h". As "include guards"
- * (#ifndef/#define/#endif) evitam que seja incluído duas vezes.
+ *
  */
 #ifndef COMMON_H
 #define COMMON_H
@@ -27,15 +25,11 @@
 
 /*
  * Tamanho FIXO das mensagens de alerta.
- * Ideia: o posto escreve sempre TAM_MSG_ALERTA bytes (string + '\0' + lixo),
- * e o gestor lê sempre TAM_MSG_ALERTA bytes. Como uma escrita <= PIPE_BUF
- * (4096 no Linux) é atómica, nunca há mensagens misturadas nem cortadas.
- * (Alternativa: mensagens terminadas em '\n' e o gestor separa por linhas.)
  */
 #define TAM_MSG_ALERTA 128
 
 /* ------------------------------------------------------------------ */
-/* Tempo simulado (secção 2.1 do enunciado)                           */
+/* Tempo simulado                           */
 /* ------------------------------------------------------------------ */
 /*
  * "24" significa: 1 minuto REAL de execução = 24 horas SIMULADAS.
@@ -56,7 +50,7 @@
 #define CARGA_MIN_H_SIM 1
 #define CARGA_MAX_H_SIM 6
 
-/* Manutenção: exatamente 45 s (enunciado, sleep(45)). */
+/* Manutenção: exatamente 45 s . */
 #define DURACAO_MANUTENCAO_S 45
 
 /* Probabilidade (em %) de um posto decidir entrar em manutenção em cada ciclo. */
@@ -72,7 +66,7 @@ typedef enum {
     MANUTENCAO = 1
 } EstadoPosto;
 
-/* Uma entrada por posto (o enunciado pede: PID + estado). */
+/* Uma entrada por posto. */
 typedef struct {
     pid_t pid;            /* 0 = posto ainda não registado */
     EstadoPosto estado;
